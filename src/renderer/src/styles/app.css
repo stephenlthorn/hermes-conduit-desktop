@@ -342,11 +342,12 @@ a:hover {
   justify-content: center;
 }
 
-.round:hover:not(:disabled) {
+.round:hover:not(:disabled, [aria-disabled='true']) {
   background: var(--surface-hover);
 }
 
-.round:disabled {
+.round:disabled,
+.round[aria-disabled='true'] {
   opacity: 0.5;
   cursor: default;
 }
@@ -1478,7 +1479,8 @@ a:hover {
   flex: none;
 }
 
-.send:disabled {
+.send:disabled,
+.send[aria-disabled='true'] {
   opacity: 0.4;
   cursor: default;
 }
@@ -1678,7 +1680,8 @@ a:hover {
   font-size: inherit;
 }
 
-.primary:disabled {
+.primary:disabled,
+.primary[aria-disabled='true'] {
   opacity: 0.5;
   cursor: default;
 }
@@ -2235,7 +2238,8 @@ a:hover {
   align-self: flex-start;
 }
 
-.secondary:disabled {
+.secondary:disabled,
+.secondary[aria-disabled='true'] {
   opacity: 0.5;
   cursor: default;
 }
@@ -2735,7 +2739,7 @@ main.needs h1 {
   cursor: pointer;
 }
 
-.ask-btn:hover:not(:disabled) {
+.ask-btn:hover:not(:disabled, [aria-disabled='true']) {
   background: var(--surface-hover);
 }
 
@@ -2749,7 +2753,8 @@ main.needs h1 {
   color: var(--danger);
 }
 
-.ask-btn:disabled {
+.ask-btn:disabled,
+.ask-btn[aria-disabled='true'] {
   opacity: 0.55;
   cursor: default;
 }
@@ -9970,7 +9975,7 @@ a.code-link code {
   }
 }
 /* A reply that went: the button says so for a moment. */
-.work-reply .round.send.sent:disabled {
+.work-reply .round.send.sent:is(:disabled, [aria-disabled='true']) {
   background: var(--success);
   color: #fff;
   opacity: 1;
@@ -13324,6 +13329,53 @@ div.agent-tool {
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+/* Check for Updates on Skills & tools. */
+.updates-sheet section {
+  margin-top: 14px;
+}
+.updates-sheet h3 {
+  margin: 0 0 4px;
+}
+.updates-sheet .pset-actions {
+  margin: 8px 0;
+}
+.updates-names {
+  margin: 4px 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.updates-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+.updates-row label,
+.updates-row > strong {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.updates-line {
+  flex-basis: 100%;
+  margin: 4px 0;
+  overflow-wrap: anywhere;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .updates-line {
+    animation: updates-line-in 0.18s ease-out;
+  }
+  @keyframes updates-line-in {
+    from {
+      opacity: 0;
+    }
+  }
 }
 /* The catalog's Featured / Browse All switch and Browse All's tier and category. */
 .plugin-browse-bar {
@@ -16918,12 +16970,13 @@ button.ghost {
   cursor: pointer;
 }
 
-button.ghost:hover:not(:disabled) {
+button.ghost:hover:not(:disabled, [aria-disabled='true']) {
   background: var(--surface-hover);
   color: var(--text);
 }
 
-button.ghost:disabled {
+button.ghost:disabled,
+button.ghost[aria-disabled='true'] {
   opacity: 0.5;
   cursor: default;
 }
@@ -23067,5 +23120,127 @@ html[data-window='pet'][data-platform='linux'] body {
   .discovery-step,
   .example-thread {
     animation: none;
+  }
+}
+
+/* Voice Control's strip (main/voiceControl.ts): over every app, in a see-through window that never takes the keyboard. */
+html[data-window='voice'],
+html[data-window='voice'] body {
+  background: transparent;
+  overflow: hidden;
+}
+.voice-window {
+  padding: 12px;
+  animation: voice-strip-in 180ms cubic-bezier(0.2, 0.7, 0.3, 1);
+  transition: opacity 160ms ease-out;
+}
+.voice-window.leaving {
+  opacity: 0;
+}
+@keyframes voice-strip-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+.voice-strip {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 16px;
+  background: var(--menu);
+  color: var(--text);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
+  transition: border-color 180ms ease-out;
+}
+.voice-strip.at-ask {
+  border-color: var(--accent);
+}
+.voice-strip.bad {
+  border-color: var(--danger);
+}
+.voice-strip-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.voice-strip-dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--text-3);
+  transition: background-color 180ms ease-out;
+}
+.at-listening .voice-strip-dot {
+  background: var(--danger);
+  animation: voice-strip-dot 1.2s steps(18) infinite;
+}
+.at-ask .voice-strip-dot,
+.at-scrolling .voice-strip-dot {
+  background: var(--accent);
+}
+@keyframes voice-strip-dot {
+  50% {
+    opacity: 0.45;
+  }
+}
+.voice-strip-title {
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+.voice-strip-body {
+  margin: 0;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
+}
+.voice-strip-hint {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 12px;
+}
+.voice-strip-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.voice-strip-actions kbd {
+  margin-left: 6px;
+  font: inherit;
+  font-size: 11px;
+  opacity: 0.75;
+}
+/* Linux's window isn't see-through: the strip fills it. */
+html[data-window='voice'][data-platform='linux'],
+html[data-window='voice'][data-platform='linux'] body {
+  background: var(--backdrop);
+}
+html[data-window='voice'][data-platform='linux'] .voice-window {
+  padding: 0;
+  animation: none;
+}
+html[data-window='voice'][data-platform='linux'] .voice-strip {
+  border-radius: 0;
+  box-shadow: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .voice-window,
+  .at-listening .voice-strip-dot {
+    animation: none;
+  }
+  .voice-window,
+  .voice-strip,
+  .voice-strip-dot {
+    transition: none;
   }
 }

@@ -64,12 +64,14 @@ const env = vi.hoisted(() => {
     emit(event: string, ...args: unknown[]): void {
       for (const cb of [...(this.listeners.get(event) ?? [])]) cb(...args)
     }
-    loadFile(): Promise<void> {
+    hash?: string
+    loadFile(_path?: string, options?: { hash: string }): Promise<void> {
+      this.hash = options?.hash
       queueMicrotask(() => this.webContents.emit('did-finish-load'))
       return Promise.resolve()
     }
-    loadURL(): Promise<void> {
-      return this.loadFile()
+    loadURL(url: string): Promise<void> {
+      return this.loadFile('', { hash: new URL(url).hash.slice(1) })
     }
     destroy(): void {
       this.destroyed = true
@@ -570,6 +572,45 @@ describe('Talk retains only a clean, explicitly opted-in local model', () => {
     h.report(worker.webContents, { kind: 'words', text: 'click play preview', clean })
     return worker
   }
+
+  it('lets Voice Control replace an idle model without forwarding stale Talk words', async () => {
+    const h = await harness()
+    const idle = await bright(h)
+    expect(idle.hash).toBe('hold')
+    h.classic(h.dashboard, 'command')
+    expect(idle.destroyed).toBe(true)
+    const mic = env.windows.find(h.isListener)!
+    expect(mic.hash).toBe('command')
+    h.report(idle.webContents, { kind: 'words', text: 'stale' })
+    h.report(mic.webContents, { kind: 'listening' })
+    h.local(h.mainWindow, 'take', 'hold')
+    expect(env.sent.at(-1)?.value).toEqual({ id: 'take', kind: 'ended', reason: 'busy' })
+    h.classic(h.dashboard, 'finish')
+    expect(env.sent.at(-1)).toMatchObject({ to: mic.webContents.id, channel: h.IPC.wakeFinish })
+    h.report(mic.webContents, { kind: 'words', text: 'scroll up' })
+    expect(env.sent.filter(s => s.channel === h.IPC.guestHeard).map(s => s.value)).toEqual([
+      { id: 'call', ready: true }, { id: 'call', text: 'scroll up' }
+    ])
+    h.classic(h.dashboard, 'end')
+  })
+
+  it('refuses a global request during an active hold, even for a matching page and id', async () => {
+    const h = await harness()
+    h.mainWindow.focused = true
+    h.local(h.mainWindow, 'call', 'hold')
+    await vi.waitFor(() => expect(env.windows.filter(h.isListener)).toHaveLength(1))
+    const mic = env.windows.find(h.isListener)!
+    h.report(mic.webContents, { kind: 'listening' })
+    h.classic(h.mainWindow, 'command')
+    expect(env.sent.at(-1)).toMatchObject({ channel: h.IPC.guestHeard, value: { id: 'call' } })
+    h.classic(h.mainWindow, 'finish')
+    h.classic(h.mainWindow, 'end')
+    expect(env.sent.some(s => s.channel === h.IPC.wakeFinish)).toBe(false)
+    h.local(h.mainWindow, 'call', 'release')
+    expect(env.sent.at(-1)).toMatchObject({ to: mic.webContents.id, channel: h.IPC.wakeRelease })
+    h.report(mic.webContents, { kind: 'words', text: 'click Play' })
+    expect(env.sent.at(-1)).toMatchObject({ channel: h.IPC.localTalkEvent, value: { id: 'call', kind: 'words', text: 'click Play' } })
+  })
 
   it('waits for a second explicit hold from the same page/scope and never treats an earlier take as a new hold', async () => {
     const h = await harness()

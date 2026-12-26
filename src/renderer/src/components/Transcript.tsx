@@ -13,6 +13,7 @@ import { attributedState, type CoordinatorReceipt, editTurns, emptyTranscript, T
 import { eventByline, type ConnectorEvent } from '../state/connectorEvents'
 import { useTranscript, type TranscriptStore } from '../state/transcriptStore'
 import type { DelegationEntry } from '../state/timeline'
+import { ReplyAnnouncer } from './ReplyAnnouncer'
 import { ExpiredClarifyCard, RequestCard } from './RequestCard'
 import type { ExpiredQuestion } from '../state/expiredQuestions'
 import { Icon, type IconName } from './icons'
@@ -521,27 +522,43 @@ export function FileCard({ path, label, link }: { path: string; label?: string; 
   const [audio, setAudio] = useState<'loading' | 'failed' | { src: string } | null>(null)
   const [saving, setSaving] = useState(false)
   const [viewing, setViewing] = useState(false)
-  // The copy a Play is bringing down, by its ticket: another file in this block's place, or the card going, stops it.
+  // The copy a Play is playing from, by its ticket: another file in this block's place, the card going, or the sound
+  // failing stops it, and lets the copy go back to the six kept (desktop#2546).
   const playing = useRef<string | null>(null)
   const name = label || (link ? path : baseName(path))
   const folder = path.slice(0, Math.max(0, path.length - baseName(path).length)).replace(/[\\/]+$/, '')
   const kind = mediaKind(path)
   const page = viewerKind(path) === 'page'
+  /** Lets go of the copy this card's sound was played from. */
+  const letGo = () => {
+    if (playing.current) window.conduit.cancelViewHostFile(playing.current)
+    playing.current = null
+  }
   const play = async () => {
     setAudio('loading')
     const ticket = crypto.randomUUID()
     playing.current = ticket
+    let answer: { url: string } | { error: string }
     try {
       // Played from the same host copy Open gets: a file served from the host's download stream, which seeks and
       // takes files past the data URL's 16 MB cap, with an older host's data URL as the copy's fallback. The phone's
       // MEDIA: sound cards play the same way (hermes-conduit's file card ruling).
-      const answer = await window.conduit.viewHostFile(path, profile, ticket)
-      if (playing.current !== ticket) return
-      setAudio('url' in answer ? { src: answer.url } : 'failed')
+      answer = await window.conduit.viewHostFile(path, profile, ticket)
     } catch {
-      if (playing.current === ticket) setAudio('failed')
-    } finally {
-      if (playing.current === ticket) playing.current = null
+      if (playing.current !== ticket) return
+      playing.current = null
+      setAudio('failed')
+      return
+    }
+    if (playing.current !== ticket) {
+      // Another press or file took this one's place: its copy is nobody's now.
+      window.conduit.cancelViewHostFile(ticket)
+      return
+    }
+    if ('url' in answer) setAudio({ src: answer.url })
+    else {
+      playing.current = null
+      setAudio('failed')
     }
   }
   const download = async () => {
@@ -553,19 +570,16 @@ export function FileCard({ path, label, link }: { path: string; label?: string; 
     }
   }
   const closeViewer = useCallback(() => setViewing(false), [])
-  // A streaming reply can put another file in this block's place: its viewer and its sound don't follow, and a copy
-  // still on its way is stopped.
+  // A streaming reply can put another file in this block's place: its viewer and its sound don't follow, and the copy
+  // still on its way or being played is let go.
   useEffect(() => {
     setViewing(false)
     setAudio(null)
-    if (playing.current) {
-      window.conduit.cancelViewHostFile(playing.current)
-      playing.current = null
-    }
+    letGo()
   }, [path])
   useEffect(
     () => () => {
-      if (playing.current) window.conduit.cancelViewHostFile(playing.current)
+      letGo()
     },
     []
   )
@@ -603,7 +617,16 @@ export function FileCard({ path, label, link }: { path: string; label?: string; 
       {audio === 'loading' ? <span className="meta">{t('Loading…')}</span> : null}
       {audio === 'failed' ? <span className="meta error-text">{t("Couldn't open this file")}</span> : null}
       {audio && typeof audio === 'object' ? (
-        <audio className="file-audio" controls autoPlay src={audio.src} onError={() => setAudio('failed')} />
+        <audio
+          className="file-audio"
+          controls
+          autoPlay
+          src={audio.src}
+          onError={() => {
+            letGo()
+            setAudio('failed')
+          }}
+        />
       ) : null}
       {viewing ? (
         <FileViewer file={{ path, profile, saving, onDownload: () => void download() }} name={name} onClose={closeViewer} />
@@ -1867,7 +1890,8 @@ export function Transcript({
   onSeekRow,
   keepsPlace,
   replySpeeds,
-  quoteDesk
+  quoteDesk,
+  inCall = false
 }: {
   state: TranscriptState
   /** The chat's rows as stored, where `state` holds them as drawn (LiveTranscript): Hermes' `/undo N` counts these. */
@@ -1933,6 +1957,8 @@ export function Transcript({
   replySpeeds?: ReplySpeeds
   /** The chat's quote desk: the quotes waiting in its composer are marked in their replies (issue 1672). */
   quoteDesk?: QuoteDesk
+  /** A voice call speaks this chat's replies: the screen reader's line leaves them to it. */
+  inCall?: boolean
 }) {
   const deskMarks = useQuoteMarks(quoteDesk)
   // A quote given back with no row is marked on the reply it's found in (issue 4524).
@@ -2549,12 +2575,24 @@ export function Transcript({
       <FoldChat.Provider value={foldChatKey(profile, chatId)}>
       <PictureGallery.Provider value={pictureGallery}>
       {pins && barPins.length ? <PinnedReplyBar pins={barPins} jump={jumpToPin} onUnpin={pins.unpin} onLabel={pins.label} onShowAll={pins.showAll} /> : null}
-      <div className="transcript" ref={scroller} aria-live="polite" onContextMenu={onContextMenu}>
+      <ReplyAnnouncer
+        state={state}
+        chat={`${profile ?? ''}\n${chatId ?? ''}`}
+        loading={loading}
+        author={author}
+        whole={display.readWholeReplies}
+        waits={requests.length > 0}
+        lapsed={expired.length}
+        inCall={inCall}
+        silent={reply => repliesToTeammates.has(reply.key)}
+      />
+      {/* No live region: a reply streams in here in fragments, with its tools' raw details (replyAnnouncer.ts says it once). */}
+      <div className="transcript" ref={scroller} onContextMenu={onContextMenu}>
         <div className="transcript-inner" ref={transcriptInner}>
           {quoteDesk && quoteMarks.length ? <QuoteMarks marks={quoteMarks} scroller={scroller} inner={transcriptInner} rows={drawn} onEdit={n => quoteDesk.edit(n)} /> : null}
           {loadingOlder && drawnWindow.start === 0 ? <div className="notice">{t('Loading earlier messages…')}</div> : null}
           {loading ? <div className="notice">{t('Loading…')}</div> : null}
-          {error ? <div className="notice error">{error}</div> : null}
+          {error ? <div className="notice error" role="alert">{error}</div> : null}
           {!loading && !error && shown.length === 0 ? (
             <div className="welcome">
               <h2>{t('What can Hermes do for you?')}</h2>
@@ -2591,7 +2629,7 @@ export function Transcript({
             // else the running step or thought, Thinking… before the first one and Working… between them, with
             // how long the turn has run, so a long step never reads as a hung chat (issue 1456). Its words
             // and orb are the Bots line's (liveDoing, orbForDoing), so the two never disagree.
-            <div className={!state.status && lineDrawn ? 'status-line echoes' : 'status-line'} role="status">
+            <div className={!state.status && lineDrawn ? 'status-line echoes' : 'status-line'}>
               <Orb state={orbForDoing(liveDoing(state.items, state.status))} />
               {liveDoing(state.items, state.status) ?? t('Working…')}
               {turnStarted !== null ? <Elapsed since={turnStarted} face="clock" /> : null}

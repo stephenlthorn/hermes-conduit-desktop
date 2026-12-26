@@ -308,7 +308,36 @@ export type LinksOpenIn = 'computer' | 'conduit'
 export type AppIconChoice = 'dark' | 'light' | 'mark'
 
 /** A global shortcut picked in Settings: Quick Ask's, or the one that starts a Live call. */
-export type HotkeyName = 'quickAsk' | 'liveCall' | 'liveCallHere'
+export type HotkeyName = 'quickAsk' | 'liveCall' | 'liveCallHere' | 'voiceControl'
+
+/** A question handed to Quick Ask to send: the words, and the bot and project it goes to. */
+export interface QuickAskWords {
+  text: string
+  profile?: string
+  folder?: string
+}
+
+/** What Voice Control's window needs held for it: its height (0 hides it), Escape while it's busy, and a yes key while it asks. */
+export interface VoiceControlNeeds {
+  height: number
+  busy: boolean
+  asking: boolean
+}
+
+/** Voice Control's own small window (main/voiceControl.ts); every other page gets no answer. */
+export interface VoiceControlApi {
+  /** The page listens now: a press that opened its window is handed over. */
+  ready(): void
+  needs(needs: VoiceControlNeeds): Promise<{ yes: string | null; escape: boolean }>
+  /** One scroll of the window in front. Anything but a scroll is refused. */
+  scroll(text: string): Promise<{ ok: boolean; message: string }>
+  stopScroll(): void
+  /** Quick Ask opens without taking the keyboard, and sends it. */
+  send(words: QuickAskWords): Promise<boolean>
+  onPress(listener: (now: { calling: boolean; reader: boolean }) => void): () => void
+  onCancel(listener: () => void): () => void
+  onYes(listener: () => void): () => void
+}
 
 export interface HotkeyState {
   accelerator: string | null
@@ -382,9 +411,11 @@ export interface ConduitApi {
   wake: {
     localTalk(id: string, action: LocalTalkAction, scope?: string, keepModel?: boolean): void
     onLocalTalk(listener: (event: LocalTalkEvent) => void): () => void
-    guestListen(id: string, action: 'listen' | 'mute' | 'end'): void
+    /** `command`: listens past pauses until `finish`, which answers with everything heard (Voice Control). */
+    guestListen(id: string, action: 'listen' | 'command' | 'finish' | 'mute' | 'end'): void
     onGuestHeard(listener: (event: { id: string; text?: string; ready?: boolean }) => void): () => void
-    models(): Promise<WakeModelsState>
+    /** `installedOnly`: what's on this computer, without reading Vosk's list. */
+    models(installedOnly?: boolean): Promise<WakeModelsState>
     /** WakeModelsState's `copy`, without reading Vosk's list: asked when Conduit opens, to delete the copies an earlier version left. */
     modelCopy(): Promise<string | null>
     download(lang: string, callId?: string): Promise<'installed' | 'failed' | 'busy'>
@@ -519,14 +550,18 @@ export interface ConduitApi {
    * for cancelViewHostFile.
    */
   viewHostFile(path: string, profile?: string, ticket?: string): Promise<{ url: string } | { error: string }>
-  /** Stops a viewer's copy still downloading, by its ticket: the viewer closed or moved to another file. */
+  /**
+   * Stops a viewer's copy still downloading, by its ticket: the viewer closed or moved to another file. The copy it
+   * was showing goes back to the six kept (desktop#2546).
+   */
   cancelViewHostFile(ticket: string): void
   /**
    * Writes a picture, sound, video or PDF staged in the composer (its bytes,
    * base64) for the viewer its chip opens, and gives the copy's address on
-   * the file scheme, or what went wrong (desktop#611).
+   * the file scheme, or what went wrong (desktop#611). `ticket` names the copy
+   * for cancelViewHostFile, as viewHostFile's does.
    */
-  viewStagedFile(name: string, mime: string, base64: string): Promise<{ url: string } | { error: string }>
+  viewStagedFile(name: string, mime: string, base64: string, ticket?: string): Promise<{ url: string } | { error: string }>
   /**
    * Opens a page (.html, .htm, .xhtml) on the Hermes host in a browser: null,
    * or what went wrong (desktop#554). With no `where` the person picks from a
@@ -663,6 +698,8 @@ export interface ConduitApi {
   toMainWindow?(action: 'new-window' | 'settings'): void
   /** A call runs in this page (its own chat's or a docked chat's), so the Live Call shortcuts come here. */
   setCalling?(calling: boolean): void
+  /** A guest call in this page has the microphone (true) or ended. Its own report: the Live Call shortcuts don't go to it. */
+  setGuestCalling?(calling: boolean): void
   /** What the dashboard windows add to the app badge the main window draws (their own Hermes' waits). */
   onWindowsBadge?(listener: (count: number) => void): () => void
   /**
@@ -723,6 +760,9 @@ export interface ConduitApi {
   onQuickAskShown(listener: () => void): () => void
   /** The popped-out pet's bot Quick Ask was opened to ask, taken once (pets stage 2); null when it wasn't. */
   quickAskAim?(): Promise<string | null>
+  /** A question Voice Control handed over to send, taken once. */
+  quickAskWords?(): Promise<QuickAskWords | null>
+  voiceControl?: VoiceControlApi
   /** The main window's page: which bots' pets are popped out, and what each bot is doing (shared/petWindows.ts). */
   setPetsOut?(pets: PetOut[]): void
   /** The main window's page hears what was done with a popped-out pet. */
@@ -970,6 +1010,7 @@ export const IPC = {
   openDashboardWindow: 'conduit:open-dashboard-window',
   toMainWindow: 'conduit:to-main-window',
   pageCalling: 'conduit:page-calling',
+  guestCalling: 'conduit:guest-calling',
   windowsBadge: 'conduit:windows-badge',
   closeChatWindows: 'conduit:close-chat-windows',
   chatWindows: 'conduit:chat-windows',
@@ -1025,6 +1066,15 @@ export const IPC = {
   quickAskShown: 'conduit:quick-ask-shown',
   quickAskExpanded: 'conduit:quick-ask-expanded',
   quickAskAim: 'conduit:quick-ask-aim',
+  quickAskWords: 'conduit:quick-ask-words',
+  voiceControlReady: 'conduit:voice-control-ready',
+  voiceControlNeeds: 'conduit:voice-control-needs',
+  voiceControlScroll: 'conduit:voice-control-scroll',
+  voiceControlStopScroll: 'conduit:voice-control-stop-scroll',
+  voiceControlSend: 'conduit:voice-control-send',
+  voiceControlPress: 'conduit:voice-control-press',
+  voiceControlCancel: 'conduit:voice-control-cancel',
+  voiceControlYes: 'conduit:voice-control-yes',
   petsOut: 'conduit:pets-out',
   petAction: 'conduit:pet-action',
   petWindowState: 'conduit:pet-window-state',
@@ -1195,6 +1245,7 @@ export const IPC = {
   wakeModelUrl: 'conduit:wake-model-url',
   wakePhrases: 'conduit:wake-phrases',
   wakeReport: 'conduit:wake-report',
+  wakeFinish: 'conduit:wake-finish',
   deviceReports: 'conduit:device-reports',
   sendDeviceReports: 'conduit:send-device-reports',
   declineDeviceReports: 'conduit:decline-device-reports',

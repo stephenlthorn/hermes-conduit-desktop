@@ -7,6 +7,7 @@ import { changePath, listPath, parseListing, parsePreview, readTextPath } from '
 import { askPluginStatus, askAgainMs, serves, STATUS_PATH } from '../state/plugin'
 import { WORKSPACE_FILES_CAPABILITY, canEditPath, editRoot, editVersion, hasUnsavedWords, isConfiguration, readBack, saveOutcome, saveRefused, unsettledAfter } from '../state/artifactEditing'
 import { usePageDialogs } from '../state/dialogs'
+import { DelimitedPreview, type KeptTable } from './DelimitedPreview'
 import { Markdown } from './Markdown'
 import { PageFrame, pageAddress } from './PagePreview'
 import { inSelectMenu } from './Select'
@@ -30,7 +31,7 @@ export function viewerKind(path: string): ViewerKind {
   return 'text'
 }
 
-type Shown = { url: string } | { text: string } | { error: string } | null
+type Shown = { url: string } | { text: string; truncated?: boolean } | { error: string } | null
 
 /** How a file staged in the composer is shown: by its name, or its type when its name doesn't say; a page as its text, since it isn't on the host to draw. */
 export function stagedViewerKind(staged: Pick<StagedAttachment, 'name' | 'mime'>): ViewerKind {
@@ -149,6 +150,10 @@ function FileView({ file, name, onClose, profile }: FileViewerProps & { profile?
   }, [editHere, profile])
   const [opening, setOpening] = useState(false)
   const pendingEdit = useRef(false)
+  /** The ticket this viewer's copy is held by, while a picture, sound, video or PDF is shown from it (desktop#2546). */
+  const viewTicket = useRef<string | null>(null)
+  // A table's filter, sort and page, through an edit.
+  const table = useMemo<KeptTable>(() => ({ current: null }), [path, staged])
   useEffect(() => {
     return () => {
       pendingEdit.current = false
@@ -167,7 +172,15 @@ function FileView({ file, name, onClose, profile }: FileViewerProps & { profile?
         const text = stagedText(staged.base64)
         show(text === null ? { error: t("This file isn't text, so it can't be shown here.") } : { text })
       } else {
-        window.conduit.viewStagedFile(staged.name, staged.mime, staged.base64).then(answer => show('url' in answer ? { url: answer.url } : { error: answer.error }), failed)
+        // Closing the viewer, or its file changing, stops a copy still downloading, and lets a shown one go (desktop#2546).
+        const ticket = crypto.randomUUID()
+        viewTicket.current = ticket
+        window.conduit.viewStagedFile(staged.name, staged.mime, staged.base64, ticket).then(answer => show('url' in answer ? { url: answer.url } : { error: answer.error }), failed)
+        return () => {
+          live = false
+          if (viewTicket.current === ticket) viewTicket.current = null
+          window.conduit.cancelViewHostFile(ticket)
+        }
       }
     } else if (kind === 'page') {
       void pageAddress(path, profile).then(url => show(url ? { url } : { error: t("Couldn't open this file.") }), failed)
@@ -176,15 +189,17 @@ function FileView({ file, name, onClose, profile }: FileViewerProps & { profile?
         .http('GET', readTextPath(path, profile), undefined, 30_000)
         .then(raw => {
           const preview = parsePreview(raw)
-          show(preview.binary ? { error: t("This file isn't text, so it can't be shown here.") } : { text: preview.text })
+          show(preview.binary ? { error: t("This file isn't text, so it can't be shown here.") } : { text: preview.text, truncated: preview.truncated })
         })
         .catch(failed)
     } else {
-      // Closing the viewer, or its file changing, stops a copy still downloading.
+      // Closing the viewer, or its file changing, stops a copy still downloading, and lets the copy it showed go (desktop#2546).
       const ticket = crypto.randomUUID()
+      viewTicket.current = ticket
       window.conduit.viewHostFile(path, profile, ticket).then(answer => show('url' in answer ? { url: answer.url } : { error: answer.error }), failed)
       return () => {
         live = false
+        if (viewTicket.current === ticket) viewTicket.current = null
         window.conduit.cancelViewHostFile(ticket)
       }
     }
@@ -285,7 +300,14 @@ function FileView({ file, name, onClose, profile }: FileViewerProps & { profile?
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
   }, [close])
-  const unplayable = () => setShown({ error: t("Couldn't open this file.") })
+  /** A picture, sound or video that couldn't show its copy: let it go now, since the effect's cleanup only runs when the viewer closes. */
+  const unplayable = () => {
+    if (viewTicket.current) {
+      window.conduit.cancelViewHostFile(viewTicket.current)
+      viewTicket.current = null
+    }
+    setShown({ error: t("Couldn't open this file.") })
+  }
   const body = () => {
     if (draft !== null)
       return (
@@ -319,8 +341,9 @@ function FileView({ file, name, onClose, profile }: FileViewerProps & { profile?
           <Markdown text={shown.text} />
         </div>
       ) : (
-        // A long paste is prose to read, so its lines wrap; any other text keeps its lines, as code does.
-        <pre className={isPastedTextName(staged?.name ?? path) ? 'file-viewer-text file-viewer-paste' : 'ws-code file-viewer-text'}>{shown.text}</pre>
+        <DelimitedPreview path={staged?.name ?? path} text={shown.text} truncated={shown.truncated} kept={table}>
+          <pre className={isPastedTextName(staged?.name ?? path) ? 'file-viewer-text file-viewer-paste' : 'ws-code file-viewer-text'}>{shown.text}</pre>
+        </DelimitedPreview>
       )
     switch (kind) {
       case 'page':

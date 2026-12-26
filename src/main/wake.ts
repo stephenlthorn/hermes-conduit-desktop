@@ -28,7 +28,7 @@ export function registerWake(): { isListener: (window: BrowserWindow) => boolean
   let activeDownload: { controller: AbortController; page: WebContents; callId: unknown } | null = null
   let listener: BrowserWindow | null = null
   // The isolated Vosk window belongs to exactly one requesting page during a
-  // Classic call or explicit Talk hold. Keep wake phrases suspended while that owner exists.
+  // Classic call, Voice Control request or explicit Talk hold. Keep wake phrases suspended while that owner exists.
   type Caller = { page: WebContents; id: string; cleanup: () => void; hold?: 'opening' | 'listening' | 'draining' | 'idle'; timer?: ReturnType<typeof setTimeout>; scope?: string; modelKey?: string; keepModel?: boolean; idleUntil?: number }
   let caller: Caller | null = null
   type TalkEnd = Extract<LocalTalkEvent, { kind: 'ended' }>['reason']
@@ -62,8 +62,8 @@ export function registerWake(): { isListener: (window: BrowserWindow) => boolean
     send(IPC.wakeListener, value)
   }
 
-  ipcMain.handle(IPC.wakeModels, async () => {
-    if (!choices) {
+  ipcMain.handle(IPC.wakeModels, async (_event, installedOnly?: unknown) => {
+    if (!choices && installedOnly !== true) {
       try {
         choices = await models.catalog()
         error = undefined
@@ -317,9 +317,10 @@ export function registerWake(): { isListener: (window: BrowserWindow) => boolean
 
   ipcMain.on(IPC.guestListen, ({ sender: page }, id: string, action: string) => {
     if (typeof id !== 'string' || !id || id.length > 100 || page.isDestroyed() || fromListener(page)) return
-    if (caller?.hold === 'idle' && action === 'listen') releaseCaller(false, 'interrupted', false)
+    const starting = action === 'listen' || action === 'command'
+    if (caller?.hold === 'idle' && starting) releaseCaller(false, 'interrupted', false)
     if (caller && (caller.hold || caller.page !== page || caller.id !== id)) {
-      if (action === 'listen') page.send(IPC.guestHeard, { id })
+      if (starting) page.send(IPC.guestHeard, { id })
       return
     }
     if (action === 'end') return releaseCaller(false)
@@ -327,14 +328,18 @@ export function registerWake(): { isListener: (window: BrowserWindow) => boolean
       if (caller) stopListener(false)
       return
     }
-    if (action !== 'listen') return
+    if (action === 'finish') {
+      if (caller && listener && !listener.isDestroyed()) listener.webContents.send(IPC.wakeFinish)
+      return
+    }
+    if (action !== 'listen' && action !== 'command') return
     if (downloading) return page.send(IPC.guestHeard, { id })
     if (!caller) {
       stopListener()
       ownCaller(page, id)
     }
     stopListener(false)
-    openListener('classic')
+    openListener(action === 'command' ? 'command' : 'classic')
   })
 
   async function startListener() {
@@ -344,7 +349,7 @@ export function registerWake(): { isListener: (window: BrowserWindow) => boolean
     openListener('wake')
   }
 
-  function openListener(mode: 'wake' | 'classic' | 'hold') {
+  function openListener(mode: 'wake' | 'classic' | 'command' | 'hold') {
     const exclusive = mode !== 'wake'
     const window = new BrowserWindow({
       show: false,

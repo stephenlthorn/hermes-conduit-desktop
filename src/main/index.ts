@@ -60,7 +60,7 @@ import type { PetOut } from '../shared/petWindows'
 import { passkeysCantOpen } from '../preload/passkeyPage'
 import { HOST_PAGE_PRIVILEGES, attachedBrowserKind, browserFrameKind, confineBrowserPage, hostPageHost, hostPageKey, serveHostPages, type ShownDashboard } from './hostPages'
 import { chooseWallpaper, copyWallpaper, hasWallpaper, pruneWallpapers, removeWallpaper } from './wallpaper'
-import { FILE_SCHEME_PRIVILEGES, openPageInBrowser, pageTextForTab, serveViewedFiles, viewGuestFile, viewHostFile, viewStagedFile } from './viewFiles'
+import { FILE_SCHEME_PRIVILEGES, openPageInBrowser, pageTextForTab, releaseView, serveViewedFiles, viewGuestFile, viewHostFile, viewStagedFile } from './viewFiles'
 import { MAX_FILES_PER_SEND, safeName, type GuestFileRow } from '../shared/guestFiles'
 import { isPagePath, pageDownloadDecision, type PageRead } from '../shared/viewFileRules'
 import { confineNavigation, openLinksInConduit } from './navigation'
@@ -86,6 +86,9 @@ import { createFileStore } from './store'
 import { createCloudFileStorage } from './cloudStore'
 import { HermesCloud, type CloudStatus } from './hermesCloud'
 import { QuickAsk } from './quickAsk'
+import { VoiceControl } from './voiceControl'
+import { PagesInCall } from './pagesInCall'
+import { frontWindow as windowInFront } from './pcExecutor'
 import { PetWindows, petPlacesPath } from './petWindows'
 import { GlobalHotkey } from './hotkey'
 import { CallWindowClose } from './callWindowClose'
@@ -116,7 +119,7 @@ import { launchedAtLogin, loginItemState, openStartupSettings, setLoginItem } fr
 import { answerDeviceRequest, deviceAuthority, initThisComputer, pluginPhoneAsks, setThisComputer, stopThisComputer, stopThisComputerScreen, thisComputerDeclaration, thisComputerState } from './thisComputer'
 import { driverPath, stopDriver } from './pcDriver'
 import { realDescriptorHost, runDeviceExec } from './thisComputerExec'
-import { askPc, closePcAsk, deletePcDriver, initPcControl, installPcDriver, pcControlState, resumePcDriverInstall, runPcRequest, runTalkClick, setPcControl, showScreenBar, endScreenBar, stopControl } from './pcControl'
+import { askPc, closePcAsk, deletePcDriver, initPcControl, installPcDriver, onScreenCapture, pcControlState, resumePcDriverInstall, runPcRequest, runTalkClick, runVoiceScroll, setPcControl, showScreenBar, endScreenBar, stopControl, stopVoiceScroll } from './pcControl'
 import {
   appIconChoice,
   askHostAtLaunch,
@@ -338,8 +341,24 @@ const petWindows = new PetWindows({
 const hotkeys: Record<HotkeyName, GlobalHotkey> = {
   quickAsk: new GlobalHotkey(() => toggleQuickAsk()),
   liveCall: new GlobalHotkey(() => sendToFront('live-call')),
-  liveCallHere: new GlobalHotkey(() => sendToFront('live-call-here'))
+  liveCallHere: new GlobalHotkey(() => sendToFront('live-call-here')),
+  voiceControl: new GlobalHotkey(() => voiceControl.press(), !isMac)
 }
+const guestCalls = new PagesInCall(() => voiceControl.cancel())
+const voiceControl = new VoiceControl({
+  preload: join(__dirname, '../preload/index.js'),
+  load: window => {
+    confineNavigation(window.webContents)
+    if (process.env.ELECTRON_RENDERER_URL) void window.loadURL(`${process.env.ELECTRON_RENDERER_URL}#voice`)
+    else void window.loadFile(join(__dirname, '../renderer/index.html'), { hash: 'voice' })
+  },
+  calling: () => windowCallRunning || callingPages.size > 0 || guestCalls.any,
+  key: () => hotkeys.voiceControl.accelerator,
+  scroll: (text, window) => runVoiceScroll(text, window, windowInFront(process.pid, BrowserWindow.getFocusedWindow()?.getTitle() ?? null)),
+  stopScroll: () => stopVoiceScroll(),
+  // On the dashboard on screen, whose bot its page named.
+  ask: words => quickAsk.send(words, contents => aimQuickAsk(contents, null))
+})
 const HOTKEY_NAMES = Object.keys(hotkeys) as HotkeyName[]
 const showHotkeys = () => tray.setHotkeys(hotkeys.quickAsk.held, hotkeys.liveCall.held)
 /** The window Settings is listening in for new keys: the shortcuts stay aside while it picks. */
@@ -363,7 +382,7 @@ const callNoticePages = new Set<number>()
 const dockPresence = isMac && app.dock
   ? new DockPresence(
       { hide: () => app.dock!.hide(), show: () => app.dock!.show(), isVisible: () => app.dock!.isVisible() },
-      () => BrowserWindow.getAllWindows().some(window => !window.isDestroyed() && !quickAsk.owns(window) && !petWindows.owns(window) && (window.isVisible() || window.isMinimized()))
+      () => BrowserWindow.getAllWindows().some(window => !window.isDestroyed() && !quickAsk.owns(window) && !voiceControl.owns(window) && !petWindows.owns(window) && (window.isVisible() || window.isMinimized()))
     )
   : null
 
@@ -1378,8 +1397,11 @@ function registerIpc(): void {
     }
     if (callingPages.has(id)) return
     callingPages.add(id)
+    // The call has the microphone now.
+    voiceControl.cancel()
     event.sender.once('destroyed', () => callingPages.delete(id))
   })
+  ipcMain.on(IPC.guestCalling, (event, calling: unknown) => guestCalls.note(event.sender, calling === true))
   // New Window and Settings from a dashboard window are the main window's: it comes forward and does them there.
   ipcMain.on(IPC.toMainWindow, (_event, action: unknown) => {
     if (action !== 'new-window' && action !== 'settings') return
@@ -1535,7 +1557,8 @@ function registerIpc(): void {
   ipcMain.on(IPC.setTheme, (_event, choice: ThemeChoice) => {
     chooseTheme(choice)
     for (const window of BrowserWindow.getAllWindows()) {
-      if (!window.isDestroyed()) window.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#0b0d12' : '#f5f5f7')
+      // Voice Control's strip keeps its see-through one, where it has one.
+      if (!window.isDestroyed() && (process.platform === 'linux' || !voiceControl.owns(window))) window.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#0b0d12' : '#f5f5f7')
     }
   })
   ipcMain.handle(IPC.appLock, async () => ({ kind: await lockKind(), on: lockOnLaunch() }))
@@ -1573,6 +1596,7 @@ function registerIpc(): void {
   })
   // Stop stays open to every window: stopping is always safe.
   ipcMain.on(IPC.pcControlStop, () => stopControl())
+  onScreenCapture(aside => voiceControl.stepAside(aside))
   resumePcDriverInstall()
   initThisComputer({
     host: () => realDescriptorHost(app.getVersion(), driverPath()),
@@ -1803,6 +1827,12 @@ function registerIpc(): void {
     if (what === 'ask' || what === 'toggle-app' || what === 'needs' || what === 'menu' || what === 'gone' || what === 'open') petWindows.act(event.sender, what, host, line)
   })
   ipcMain.on(IPC.petWindowHold, (event, still: unknown) => petWindows.hold(event.sender, still === true))
+  ipcMain.handle(IPC.quickAskWords, event => (event.sender === quickAsk.contents() ? quickAsk.takeWords() : null))
+  ipcMain.on(IPC.voiceControlReady, event => voiceControl.pageReady(event.sender))
+  ipcMain.handle(IPC.voiceControlNeeds, (event, needs: unknown) => voiceControl.needs(event.sender, needs))
+  ipcMain.handle(IPC.voiceControlScroll, (event, text: unknown) => voiceControl.scroll(event.sender, text))
+  ipcMain.on(IPC.voiceControlStopScroll, event => voiceControl.stopScroll(event.sender))
+  ipcMain.handle(IPC.voiceControlSend, (event, words: unknown) => voiceControl.send(event.sender, words))
   ipcMain.handle(IPC.quickAskAim, event => (event.sender === quickAsk.contents() ? quickAsk.takeAim() : null))
   // A picture's Copy (the viewer's button): the picture itself, as a PNG every app pastes.
   ipcMain.handle(IPC.copyImage, async (_event, bytes: unknown) => {
@@ -1819,7 +1849,7 @@ function registerIpc(): void {
   })
   ipcMain.on(IPC.quickAskExpanded, (_event, expanded: unknown) => quickAsk.setExpanded(typeof expanded === 'number' ? expanded : expanded === true))
   const hotkeyName = (which: unknown): HotkeyName | null =>
-    which === 'quickAsk' || which === 'liveCall' || which === 'liveCallHere' ? which : null
+    which === 'quickAsk' || which === 'liveCall' || which === 'liveCallHere' || which === 'voiceControl' ? which : null
   const hotkeyState = (keys: GlobalHotkey) => ({ accelerator: keys.accelerator, registered: keys.registered })
   ipcMain.handle(IPC.hotkey, (_event, which: unknown) => {
     const name = hotkeyName(which)
@@ -1843,6 +1873,8 @@ function registerIpc(): void {
     const clash = !!takenBy
     const changed = next !== undefined && !clash && keys.change(next)
     if (changed) chooseHotkeyAccelerator(name, next)
+    // Other keys, or none: what it was doing ends, and with none its window goes too.
+    if (changed && name === 'voiceControl') next ? voiceControl.cancel() : voiceControl.destroy()
     // Also after a refusal: taking the keys before back may have just worked where it hadn't at launch.
     showHotkeys()
     return { ...hotkeyState(keys), changed, ...(takenBy ? { takenBy } : {}) }
@@ -1908,6 +1940,7 @@ function registerIpc(): void {
         windowCallIn.once('destroyed', windowCallGone)
         windowCallIn.on('did-start-navigation', reloaded)
       }
+      voiceControl.cancel()
       tellWindowCall(true)
     } else if (windowCallIn === event.sender) windowCallGone()
   })
@@ -2221,10 +2254,30 @@ function registerIpc(): void {
       }
     }
   }
-  // A viewer's copy still downloading, by the ticket its viewer passed: closing the viewer stops it.
+  // A viewer's copy still downloading, by the ticket its viewer passed: closing the viewer stops it. Once it is shown,
+  // the ticket keeps the copy from being removed while the viewer is open (desktop#2546): the copy goes back to the six
+  // kept when the viewer closes, or when its window or page goes, as the live sockets do.
   const viewCopies = new Map<string, AbortController>()
+  const viewOwners = new LiveOwners()
+  /** A copy a viewer is showing: kept while its ticket lives, and let go with the page that shows it. */
+  const holdView = (sender: Electron.WebContents, ticket: string) => {
+    // A window that closed while the copy was still on its way: no page will ever let this ticket go again.
+    if (sender.isDestroyed()) {
+      releaseView(ticket)
+      return
+    }
+    viewOwners.add(sender.id, ticket)
+    watchPage(sender)
+  }
+  /** The copies the pages of a window showed, once that window or its page goes. */
+  const dropViews = (owner: number) => {
+    for (const ticket of viewOwners.take(owner)) releaseView(ticket)
+  }
   ipcMain.on(IPC.cancelViewHostFile, (_event, ticket: unknown) => {
-    if (typeof ticket === 'string') viewCopies.get(ticket)?.abort()
+    if (typeof ticket !== 'string') return
+    viewCopies.get(ticket)?.abort()
+    viewOwners.remove(ticket)
+    releaseView(ticket)
   })
   const openFailure = (error: unknown) => {
     const code = (error as { code?: unknown } | null)?.code
@@ -2237,7 +2290,8 @@ function registerIpc(): void {
     const key = typeof ticket === 'string' ? ticket : null
     if (key) viewCopies.set(key, cancel)
     try {
-      const url = await viewHostFile(path as string, routes.download, routes.dataUrl, cancel.signal)
+      const url = await viewHostFile(path as string, routes.download, routes.dataUrl, cancel.signal, key ?? undefined)
+      if (url && key) holdView(event.sender, key)
       return url ? { url } : { error: t("Couldn't open this file") }
     } catch (error) {
       return { error: openFailure(error) }
@@ -2245,10 +2299,12 @@ function registerIpc(): void {
       if (key) viewCopies.delete(key)
     }
   })
-  ipcMain.handle(IPC.viewStagedFile, async (_event, name: unknown, mime: unknown, base64: unknown): Promise<{ url: string } | { error: string }> => {
+  ipcMain.handle(IPC.viewStagedFile, async (event, name: unknown, mime: unknown, base64: unknown, ticket: unknown): Promise<{ url: string } | { error: string }> => {
     if (typeof name !== 'string' || typeof mime !== 'string' || typeof base64 !== 'string') return { error: t("Couldn't open this file") }
+    const key = typeof ticket === 'string' ? ticket : null
     try {
-      const url = await viewStagedFile(name, mime, base64)
+      const url = await viewStagedFile(name, mime, base64, key ?? undefined)
+      if (url && key) holdView(event.sender, key)
       return url ? { url } : { error: t("Couldn't open this file") }
     } catch (error) {
       console.warn('Conduit: staged file preview failed', error)
@@ -2473,16 +2529,20 @@ function registerIpc(): void {
   /** Watches a page once for its webContents' life, however many sockets it opens, so listeners don't stack up. */
   const watchPage = (sender: Electron.WebContents) => {
     const owner = sender.id
-    if (watchedPages.has(owner)) return
+    // A page already gone has nothing to watch, and listening on its webContents throws.
+    if (sender.isDestroyed() || watchedPages.has(owner)) return
     watchedPages.add(owner)
     // A reload keeps the webContents, so `destroyed` doesn't fire: the old page's sockets end as the new page starts loading.
     sender.on('did-start-navigation', navigation => {
-      if (replacesPage(navigation)) for (const id of liveOwners.take(owner)) endLive(id, PAGE_RELOADED)
+      if (!replacesPage(navigation)) return
+      for (const id of liveOwners.take(owner)) endLive(id, PAGE_RELOADED)
+      dropViews(owner)
     })
-    // A window that goes away takes its call with it.
+    // A window that goes away takes its call with it, and the copies its viewers showed.
     sender.once('destroyed', () => {
       watchedPages.delete(owner)
       for (const id of liveOwners.take(owner)) endLive(id, PAGE_CLOSED)
+      dropViews(owner)
     })
   }
   const keepLive = (sender: Electron.WebContents, socket: WebSocketLike, binary = false, pinged = false): string => {
@@ -2643,6 +2703,7 @@ if (!app.requestSingleInstanceLock()) {
     keepChatWindowsForNextLaunch()
     saveWindowPlaces()
     quickAsk.destroy()
+    voiceControl.destroy()
     petWindows.destroy()
     guests.stopAll()
   })
@@ -2674,6 +2735,7 @@ if (!app.requestSingleInstanceLock()) {
       // through the same debounce as a global registration that does work (hotkey.ts).
       contents.on('before-input-event', (event, input) => {
         if (recordingIn) return
+        if (voiceControl.handleLocal(input)) return event.preventDefault()
         for (const name of HOTKEY_NAMES) {
           if (hotkeys[name].handleLocal(input)) {
             event.preventDefault()

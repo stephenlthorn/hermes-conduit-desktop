@@ -116,7 +116,7 @@ const printable = (s: string) => !/[\u0000-\u001f\u007f]/.test(s)
  */
 export function matchInstant(
   text: string,
-  options: { lastScroll?: { at: number; notches: number } | null; now?: number; platform?: string } = {}
+  options: { lastScroll?: { at: number; notches: number } | null; now?: number; platform?: string; panelCounts?: boolean } = {}
 ): TalkIntent | null {
   if (typeof text !== 'string' || text.trim().includes('\n') || text.length > MAX_TYPE_CHARS + 16) return null
   const s = clean(text)
@@ -165,7 +165,8 @@ export function matchInstant(
     return { kind: 'scroll', notches: sign * notches }
   }
 
-  m = SPOKEN_SCROLL.exec(low)
+  // Voice Control has its own count grammar and can scroll without a preview.
+  m = options.panelCounts ? SPOKEN_SCROLL.exec(low) : null
   if (m) {
     const count = NUM[m[2] ?? m[3]]
     return { kind: 'scroll', notches: m[1] === 'down' ? count : -count }
